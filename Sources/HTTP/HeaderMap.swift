@@ -24,18 +24,29 @@ public struct HeaderMap<Value> {
     /// The largest number of distinct names, and the largest table size.
     public static var maxNames: Int { 1 << 15 }
 
+    @usableFromInline
     struct Entry {
-        var name: HeaderName
-        var values: [Value]
+        @usableFromInline var name: HeaderName
+        @usableFromInline var values: [Value]
+
+        @usableFromInline
+        init(name: HeaderName, values: [Value]) {
+            self.name = name
+            self.values = values
+        }
     }
 
-    var entries: [Entry] = []
-    var index: [HeaderName: Int] = [:]
+    // Inlinable reads (iteration, lookup) let callers in other modules
+    // specialize for their `Value` instead of resolving generic metadata on
+    // every call: about 100 lookups per request in swift-http1's client path.
+    @usableFromInline var entries: [Entry] = []
+    @usableFromInline var index: [HeaderName: Int] = [:]
     /// The size of the Rust crate's index table, kept so ``capacity`` and
     /// the overflow points match it.
-    var rawCapacity = 0
+    @usableFromInline var rawCapacity = 0
+    @usableFromInline var storedCount = 0
     /// The total number of values.
-    public private(set) var count = 0
+    @inlinable public var count: Int { storedCount }
 
     /// Creates an empty map without allocating.
     public init() {}
@@ -56,10 +67,10 @@ public struct HeaderMap<Value> {
     public var namesCount: Int { entries.count }
 
     /// `true` when the map holds no values.
-    public var isEmpty: Bool { entries.isEmpty }
+    @inlinable public var isEmpty: Bool { entries.isEmpty }
 
     /// How many names the map can hold before it grows.
-    public var capacity: Int { Self.usable(rawCapacity) }
+    @inlinable public var capacity: Int { Self.usable(rawCapacity) }
 
     /// Makes room for `additional` more names. Throws
     /// `HTTPError.maxSizeReached` if that exceeds ``maxNames``.
@@ -81,13 +92,13 @@ public struct HeaderMap<Value> {
     public mutating func removeAll() {
         entries.removeAll(keepingCapacity: true)
         index.removeAll(keepingCapacity: true)
-        count = 0
+        storedCount = 0
     }
 
     // MARK: Reading
 
     /// The first value for `name`, if any.
-    public subscript(name: HeaderName) -> Value? {
+    @inlinable public subscript(name: HeaderName) -> Value? {
         index[name].map { entries[$0].values[0] }
     }
 
@@ -99,7 +110,7 @@ public struct HeaderMap<Value> {
     }
 
     /// Every value for `name`, in the order they were added.
-    public func values(for name: HeaderName) -> [Value] {
+    @inlinable public func values(for name: HeaderName) -> [Value] {
         index[name].map { entries[$0].values } ?? []
     }
 
@@ -110,7 +121,7 @@ public struct HeaderMap<Value> {
     }
 
     /// `true` if `name` has at least one value.
-    public func contains(_ name: HeaderName) -> Bool { index[name] != nil }
+    @inlinable public func contains(_ name: HeaderName) -> Bool { index[name] != nil }
 
     /// `true` if `name` has at least one value.
     public func contains(_ name: String) -> Bool {
@@ -144,7 +155,7 @@ public struct HeaderMap<Value> {
         if let position = index[name] {
             let old = entries[position].values
             entries[position].values = [value]
-            count -= old.count - 1
+            storedCount -= old.count - 1
             return old[0]
         }
         try addName(name, value)
@@ -165,10 +176,11 @@ public struct HeaderMap<Value> {
     /// Adds `value` after any existing values for `name`. Returns `true` if
     /// `name` already had values.
     @discardableResult
+    @inlinable
     public mutating func tryAppend(_ value: Value, for name: HeaderName) throws(HTTPError) -> Bool {
         if let position = index[name] {
             entries[position].values.append(value)
-            count += 1
+            storedCount += 1
             return true
         }
         try addName(name, value)
@@ -186,7 +198,7 @@ public struct HeaderMap<Value> {
         }
         let old = entries[position].values
         entries[position].values = [value]
-        count -= old.count - 1
+        storedCount -= old.count - 1
         return old
     }
 
@@ -208,7 +220,7 @@ public struct HeaderMap<Value> {
     public mutating func removeValues(for name: HeaderName) -> [Value] {
         guard let position = index.removeValue(forKey: name) else { return [] }
         let removed = entries[position].values
-        count -= removed.count
+        storedCount -= removed.count
         let last = entries.count - 1
         if position != last {
             entries.swapAt(position, last)
@@ -278,7 +290,8 @@ public struct HeaderMap<Value> {
 
     // MARK: Internals
 
-    private mutating func addName(_ name: HeaderName, _ value: Value) throws(HTTPError) {
+    @inlinable
+    mutating func addName(_ name: HeaderName, _ value: Value) throws(HTTPError) {
         guard entries.count < Self.maxNames else { throw .maxSizeReached }
         if entries.count == capacity {
             let grown = rawCapacity == 0 ? 8 : rawCapacity << 1
@@ -287,21 +300,21 @@ public struct HeaderMap<Value> {
         }
         index[name] = entries.count
         entries.append(Entry(name: name, values: [value]))
-        count += 1
+        storedCount += 1
     }
 
     /// Drops names left with no values and re-indexes, preserving order.
     private mutating func rebuild() {
         entries.removeAll { $0.values.isEmpty }
         index.removeAll(keepingCapacity: true)
-        count = 0
+        storedCount = 0
         for (position, entry) in entries.enumerated() {
             index[entry.name] = position
-            count += entry.values.count
+            storedCount += entry.values.count
         }
     }
 
-    static func usable(_ raw: Int) -> Int { raw - raw / 4 }
+    @inlinable static func usable(_ raw: Int) -> Int { raw - raw / 4 }
 
     static func tableSize(for capacity: Int) throws(HTTPError) -> Int {
         let (raw, overflow) = capacity.addingReportingOverflow(capacity / 3)
@@ -322,11 +335,13 @@ public struct HeaderMap<Value> {
 extension HeaderMap: Sequence {
     /// Iterates `(name, value)` pairs, grouped by name, in map order.
     public struct Iterator: IteratorProtocol {
-        let entries: [Entry]
-        var entry = 0
-        var value = 0
+        @usableFromInline let entries: [Entry]
+        @usableFromInline var entry = 0
+        @usableFromInline var value = 0
 
-        public mutating func next() -> (name: HeaderName, value: Value)? {
+        @inlinable init(entries: [Entry]) { self.entries = entries }
+
+        @inlinable public mutating func next() -> (name: HeaderName, value: Value)? {
             while entry < entries.count {
                 let values = entries[entry].values
                 if value < values.count {
@@ -340,7 +355,7 @@ extension HeaderMap: Sequence {
         }
     }
 
-    public func makeIterator() -> Iterator { Iterator(entries: entries) }
+    @inlinable public func makeIterator() -> Iterator { Iterator(entries: entries) }
 
     public var underestimatedCount: Int { count }
 }
