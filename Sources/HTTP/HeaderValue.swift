@@ -30,8 +30,11 @@ public struct HeaderValue: Sendable, Hashable, Comparable, CustomStringConvertib
     }
 
     /// Creates a value from bytes. Opaque bytes of 0x80 and above are allowed.
+    @inlinable
     public init(bytes: some Sequence<UInt8>) throws(HTTPError) {
-        let bytes = Bytes(bytes)
+        // ContiguousArray's initializer specializes here; Bytes' generic one
+        // would copy through witness tables (every parsed header value).
+        let bytes = Bytes(ContiguousArray(bytes))
         guard bytes.allSatisfy(Self.isValidOrOpaque) else { throw .invalidHeaderValue }
         self.bytes = bytes
     }
@@ -101,6 +104,7 @@ public struct HeaderValue: Sendable, Hashable, Comparable, CustomStringConvertib
     public static func == (lhs: HeaderValue, rhs: [UInt8]) -> Bool { lhs.bytes.elementsEqual(rhs) }
 
     static func isVisibleASCII(_ byte: UInt8) -> Bool { (byte >= 32 && byte < 127) || byte == 9 }
+    @usableFromInline
     static func isValidOrOpaque(_ byte: UInt8) -> Bool { (byte >= 32 && byte != 127) || byte == 9 }
 }
 

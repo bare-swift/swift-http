@@ -4,6 +4,10 @@ All notable changes to this package are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+
+- Faster on the request path, with no API change. `HeaderMap` lookups, iteration and appends are `@inlinable`, so they specialize in the caller instead of going through generic metadata on every call. `URI.Authority.host`, `port` and `portString` scan bytes instead of splitting strings. `HeaderValue(bytes:)` copies through `ContiguousArray`. Together with swift-http1 0.1.1 this halves the cost of one client request (13.5 µs to 5.7 µs in swift-http-client's micro-benchmark).
+
 ## [0.1.0] - 2026-12-19
 
 ### Added

@@ -353,25 +353,47 @@ extension URI {
 
         /// The host: an IP literal keeps its brackets.
         public var host: String {
-            let raw = rawValue
-            let hostPort = raw.split(separator: "@", omittingEmptySubsequences: false).last.map(String.init) ?? raw
-            if hostPort.utf8.first == UInt8(ascii: "[") {
-                let close = hostPort.firstIndex(of: "]")!
-                return String(hostPort[...close])
+            // Scans the bytes: this runs for every request a client sends.
+            var start = data.startIndex
+            if let at = data.lastIndex(of: UInt8(ascii: "@")) { start = at + 1 }
+            let hostPort = data[start...]
+            if hostPort.first == UInt8(ascii: "[") {
+                let close = hostPort.firstIndex(of: UInt8(ascii: "]"))!
+                return String(decoding: hostPort[...close], as: UTF8.self)
             }
-            return String(hostPort.split(separator: ":", omittingEmptySubsequences: false).first ?? "")
+            let end = hostPort.firstIndex(of: UInt8(ascii: ":")) ?? hostPort.endIndex
+            return String(decoding: hostPort[..<end], as: UTF8.self)
         }
 
         /// The text after the last `:`, if it is a valid port number.
         public var portString: String? {
-            let raw = rawValue
-            guard let colon = raw.lastIndex(of: ":") else { return nil }
-            let text = String(raw[raw.index(after: colon)...])
-            return UInt16(text) != nil ? text : nil
+            guard let digits = portDigits else { return nil }
+            return String(decoding: digits, as: UTF8.self)
         }
 
         /// The port, if the authority has one.
-        public var port: UInt16? { portString.flatMap { UInt16($0) } }
+        public var port: UInt16? {
+            guard let digits = portDigits else { return nil }
+            var value: UInt16 = 0
+            for d in digits where d != UInt8(ascii: "+") { value = value * 10 + UInt16(d - UInt8(ascii: "0")) }
+            return value
+        }
+
+        /// The bytes after the last `:`, when they parse as a `UInt16` (as
+        /// `UInt16(String)` would: optional `+`, then 1 or more digits, no overflow).
+        private var portDigits: ArraySlice<UInt8>? {
+            guard let colon = data.lastIndex(of: UInt8(ascii: ":")) else { return nil }
+            let text = data[(colon + 1)...]
+            let digits = text.first == UInt8(ascii: "+") ? text.dropFirst() : text
+            guard !digits.isEmpty else { return nil }
+            var value = 0
+            for d in digits {
+                guard d >= UInt8(ascii: "0"), d <= UInt8(ascii: "9") else { return nil }
+                value = value * 10 + Int(d - UInt8(ascii: "0"))
+                if value > Int(UInt16.max) { return nil }
+            }
+            return text
+        }
 
         public var description: String { rawValue }
 
